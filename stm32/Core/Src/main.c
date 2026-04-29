@@ -1,4 +1,4 @@
-#include "main.h"
+2#include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -377,6 +377,17 @@ void vTaskWiFi(void *pvParameters)
     SensorData_t local_data;
     ESP_StatusTypeDef status;
     uint8_t wifi_connected = 0;
+    uint8_t tcp_connected = 0;
+    
+    uint32_t wifi_retry_delay = 5000;
+    uint32_t tcp_retry_delay = 2000;
+    uint8_t wifi_consecutive_failures = 0;
+    uint8_t tcp_consecutive_failures = 0;
+    
+    const uint32_t WIFI_RETRY_MIN = 5000;
+    const uint32_t WIFI_RETRY_MAX = 60000;
+    const uint32_t TCP_RETRY_MIN = 2000;
+    const uint32_t TCP_RETRY_MAX = 30000;
     
     vTaskDelay(pdMS_TO_TICKS(3000));
     
@@ -386,6 +397,12 @@ void vTaskWiFi(void *pvParameters)
         if (status == ESP_OK)
         {
             wifi_connected = 1;
+            wifi_consecutive_failures = 0;
+            wifi_retry_delay = WIFI_RETRY_MIN;
+        }
+        else
+        {
+            wifi_consecutive_failures = 1;
         }
     }
     
@@ -397,10 +414,67 @@ void vTaskWiFi(void *pvParameters)
             if (status == ESP_OK)
             {
                 wifi_connected = 1;
+                wifi_consecutive_failures = 0;
+                wifi_retry_delay = WIFI_RETRY_MIN;
+                tcp_connected = 0;
             }
             else
             {
-                vTaskDelay(pdMS_TO_TICKS(5000));
+                wifi_consecutive_failures++;
+                
+                if (wifi_consecutive_failures <= 3)
+                {
+                    wifi_retry_delay = WIFI_RETRY_MIN;
+                }
+                else if (wifi_consecutive_failures <= 6)
+                {
+                    wifi_retry_delay = 15000;
+                }
+                else if (wifi_consecutive_failures <= 10)
+                {
+                    wifi_retry_delay = 30000;
+                }
+                else
+                {
+                    wifi_retry_delay = WIFI_RETRY_MAX;
+                }
+                
+                vTaskDelay(pdMS_TO_TICKS(wifi_retry_delay));
+                continue;
+            }
+        }
+        
+        if (!tcp_connected)
+        {
+            status = ESP8266_StartTCPConnection(SERVER_IP, SERVER_PORT);
+            if (status == ESP_OK)
+            {
+                tcp_connected = 1;
+                tcp_consecutive_failures = 0;
+                tcp_retry_delay = TCP_RETRY_MIN;
+            }
+            else
+            {
+                tcp_consecutive_failures++;
+                
+                if (tcp_consecutive_failures >= 5)
+                {
+                    tcp_connected = 0;
+                    wifi_connected = 0;
+                    ESP8266_CloseTCPConnection();
+                    continue;
+                }
+                
+                if (tcp_consecutive_failures <= 2)
+                {
+                    tcp_retry_delay = TCP_RETRY_MIN;
+                }
+                else
+                {
+                    tcp_retry_delay = 10000;
+                }
+                
+                vTaskDelay(pdMS_TO_TICKS(tcp_retry_delay));
                 continue;
             }
         }
@@ -418,8 +492,20 @@ void vTaskWiFi(void *pvParameters)
             
             if (status != ESP_OK)
             {
+                tcp_consecutive_failures++;
                 ESP8266_CloseTCPConnection();
-                wifi_connected = 0;
+                tcp_connected = 0;
+                
+                if (tcp_consecutive_failures >= 3)
+                {
+                    wifi_connected = 0;
+                    tcp_consecutive_failures = 0;
+                }
+            }
+            else
+            {
+                tcp_consecutive_failures = 0;
+                wifi_consecutive_failures = 0;
             }
         }
         
